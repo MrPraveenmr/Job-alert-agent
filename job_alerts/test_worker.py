@@ -1,6 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from job_alerts.career_sources import phenom, workday
 from job_alerts.worker import classify, connect, deliver, poll, setup_telegram, sync
@@ -82,6 +83,26 @@ class PollTests(unittest.TestCase):
         sync(self.db, "example", "Example", {})
         pending = self.db.execute("SELECT count(*) FROM alerts WHERE sent_at IS NULL").fetchone()[0]
         self.assertEqual(pending, 0)
+
+    def test_rate_limit_defers_one_board_and_other_boards_keep_syncing(self):
+        boards = {"micron": "Micron", "other": "Other"}
+        rate_limit = HTTPError("https://example.com", 429, "Too Many Requests", {"Retry-After": "7200"}, None)
+        with (
+            patch("job_alerts.worker.fetch", side_effect=[rate_limit, {}, {}, {}, {}]) as fetch,
+            patch("job_alerts.worker.time.time") as now,
+            patch("job_alerts.worker.deliver") as deliver,
+            self.assertLogs(level="WARNING"),
+        ):
+            now.return_value = 100
+            self.assertTrue(poll(self.db, boards, 2))
+            self.assertEqual(self.db.execute("SELECT * FROM board_backoff").fetchone(), ("micron", 7300, 1))
+            now.return_value = 1900
+            self.assertTrue(poll(self.db, boards, 2))
+            self.assertEqual([call.args[0] for call in fetch.call_args_list], ["micron", "other", "other"])
+            now.return_value = 7300
+            self.assertTrue(poll(self.db, boards, 2))
+            self.assertIsNone(self.db.execute("SELECT * FROM board_backoff").fetchone())
+            self.assertEqual(deliver.call_count, 3)
 
     def test_bounded_source_uses_the_same_queue_without_realerting_returned_jobs(self):
         boards = {"test": {"company": "Example", "provider": "workday"}}
