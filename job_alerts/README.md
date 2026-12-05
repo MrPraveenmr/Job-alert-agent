@@ -43,6 +43,12 @@ The interactive setup sends a test message immediately. The automated tests exer
 
 ### Run while your computer is off
 
+**Free GitHub Actions option.** Open the repository's **Settings > Secrets and variables > Actions** and create repository secrets named `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Then open **Actions > Job alerts > Run workflow** on `main` and check **Send a Telegram test message before polling**. Use the chat ID instructions below if needed. After you receive the test message and see successful syncs in the run log, stop the local worker.
+
+Runs are scheduled at minutes 13 and 43 of each hour and can start late if GitHub is busy. The workflow saves SQLite in GitHub's Actions cache between runs, including after a partial source failure. If the cache is evicted, the next run builds a fresh baseline. GitHub may disable scheduled workflows in a public repository after 60 days without repository activity. If a run reports a source failure, check its logs for the other sources and the Telegram test result.
+
+**Paid Render option.**
+
 The repository root contains `render.yaml` for a paid Render background worker in Singapore. It runs the existing 30-minute polling loop and stores SQLite on a 1 GB persistent disk. Review the service and disk charges in Render before creating it.
 
 1. In [Render](https://dashboard.render.com/), select **New > Blueprint**, connect the GitHub repository, and choose its `main` branch.
