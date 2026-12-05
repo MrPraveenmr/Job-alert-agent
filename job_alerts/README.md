@@ -1,0 +1,40 @@
+# Remote Job Alerts for India
+
+Monitor public Greenhouse career boards and get Telegram alerts for early-career software roles whose listings indicate that you can work remotely from India.
+
+## Run locally
+
+Use Python 3.10 or later. The worker has no third-party dependencies. From the workspace root, run:
+
+```powershell
+python job_alerts/worker.py once
+python job_alerts/worker.py once
+python job_alerts/worker.py report
+python -m unittest job_alerts.test_worker -v
+```
+
+The first successful poll for each board saves its current listings without sending alerts. A repeat poll reports zero new jobs if the listings are unchanged. The report shows active matches, listings to review manually, pending alerts, and the last successful sync for each board.
+
+Edit `boards.json` to select employers. The starter boards are GitLab, Cloudflare, and Twilio. Each key is a Greenhouse board token and each value is the employer's display name. Set `--max-years` to adjust the experience threshold.
+
+## Telegram and deployment
+
+Create your bot with Telegram's BotFather, message the bot from your account, and use the Telegram Bot API's `getUpdates` method to find your chat ID. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as environment secrets for the worker. Without them, eligible alerts stay queued in SQLite.
+
+On an always-on host, set the worker command to:
+
+```text
+python job_alerts/worker.py watch --db /data/jobs.sqlite3
+```
+
+Mount persistent storage at `/data`, or point `--db` at a persistent directory on your host. Configure the host to restart the worker on failure. Polls run every 30 minutes by default. You can also use your host's scheduler to run `once` every 30 minutes with the same database path instead.
+
+To verify Telegram delivery before relying on the live boards, use a temporary database and a controlled posting fixture, or wait for a real matching posting or update. The automated tests exercise the delivery path with a mocked Telegram response.
+
+## How alerts work
+
+Jobs are keyed by board and posting ID. An alert is queued when a new listing matches, when a meaningful change leaves a listing matching, or when a match reappears. The email-style text contains the title, employer, eligibility evidence, any detected experience requirement, changed fields when applicable, and the application link. Unsent alerts for removed or superseded listings are cleared on the next successful sync. Failed polls preserve existing data.
+
+Matching uses conservative text rules. Remote roles with ambiguous geography go to the review list. A worldwide or India match is based on the wording the worker recognizes. Check the original posting before applying. The worker checks only the configured Greenhouse boards. Changes become visible after a successful poll, and a Telegram delivery may repeat if Telegram accepts it before the local database can record success.
+
+[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) · [Telegram Bot API](https://core.telegram.org/bots/api)
