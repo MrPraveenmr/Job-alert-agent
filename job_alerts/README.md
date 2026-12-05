@@ -19,7 +19,13 @@ Edit `boards.json` to select employers. The starter boards are GitLab, Cloudflar
 
 ## Telegram and deployment
 
-Create your bot with Telegram's BotFather, message the bot from your account, and use the Telegram Bot API's `getUpdates` method to find your chat ID. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as environment secrets for the worker. Without them, eligible alerts stay queued in SQLite.
+Create your bot with [@BotFather](https://t.me/BotFather) using `/newbot`. From a terminal in the project root, run:
+
+```powershell
+python job_alerts/worker.py watch --link-telegram
+```
+
+Paste your token at the hidden prompt. Open the bot link printed by the worker, tap **Start**, and send the displayed link code in that private chat. Press Enter in the terminal. The worker sends a test message, then starts monitoring. The credentials are kept for that run. For unattended runs, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in the host's environment. Without them, eligible alerts stay queued in SQLite.
 
 On an always-on host, set the worker command to:
 
@@ -29,7 +35,7 @@ python job_alerts/worker.py watch --db /data/jobs.sqlite3
 
 Mount persistent storage at `/data`, or point `--db` at a persistent directory on your host. Configure the host to restart the worker on failure. Polls run every 30 minutes by default. You can also use your host's scheduler to run `once` every 30 minutes with the same database path instead.
 
-To verify Telegram delivery before relying on the live boards, use a temporary database and a controlled posting fixture, or wait for a real matching posting or update. The automated tests exercise the delivery path with a mocked Telegram response.
+The interactive setup sends a test message immediately. The automated tests exercise the delivery path with a mocked Telegram response.
 
 ## How alerts work
 
