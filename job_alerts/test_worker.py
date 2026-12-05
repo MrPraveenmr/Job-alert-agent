@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from job_alerts.worker import classify, connect, deliver, poll, sync
+from job_alerts.worker import classify, connect, deliver, poll, setup_telegram, sync
 
 
 def posting(location, content="1–2 years of software development experience.", title="Software Engineer I"):
@@ -44,7 +44,7 @@ class PollTests(unittest.TestCase):
         with patch("job_alerts.worker.request_json", side_effect=OSError("timeout")):
             with self.assertRaises(OSError):
                 deliver(self.db, "test", "123")
-        with patch("job_alerts.worker.request_json", return_value={"ok": True}) as send:
+        with patch("job_alerts.worker.request_json", return_value={"ok": True, "result": {}}) as send:
             deliver(self.db, "test", "123")
             deliver(self.db, "test", "123")
             send.assert_called_once()
@@ -56,3 +56,21 @@ class PollTests(unittest.TestCase):
         sync(self.db, "example", "Example", {})
         pending = self.db.execute("SELECT count(*) FROM alerts WHERE sent_at IS NULL").fetchone()[0]
         self.assertEqual(pending, 0)
+
+
+class TelegramSetupTests(unittest.TestCase):
+    def test_links_only_the_chat_that_sent_the_code(self):
+        updates = [
+            {"message": {"text": "link-abcd", "chat": {"id": 42, "type": "private"}}},
+            {"message": {"text": "hello", "chat": {"id": 90, "type": "private"}}},
+        ]
+        with (
+            patch("job_alerts.worker.getpass", return_value="123:fake"),
+            patch("job_alerts.worker.secrets.token_hex", return_value="abcd"),
+            patch("builtins.print"),
+            patch("builtins.input"),
+            patch("job_alerts.worker.telegram_request", side_effect=[{"username": "test_bot"}, updates]),
+            patch("job_alerts.worker.send_message") as send,
+        ):
+            self.assertEqual(setup_telegram(), ("123:fake", "42"))
+        send.assert_called_once_with("123:fake", "42", "Remote Job Alerts is connected.")
