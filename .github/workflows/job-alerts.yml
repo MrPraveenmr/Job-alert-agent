@@ -1,0 +1,85 @@
+name: Job alerts
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: Send a Telegram test message before polling
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: job-alerts-sqlite
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ALERT_DB: ${{ github.workspace }}/job_alerts/jobs.sqlite3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Restore job history
+        id: state
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.ALERT_DB }}
+          key: job-alert-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: job-alert-state-v1-
+
+      - name: Check Telegram setup
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SEND_TEST: ${{ inputs.test_telegram }}
+        run: |
+          if [[ -z "$TELEGRAM_BOT_TOKEN" || -z "$TELEGRAM_CHAT_ID" ]]; then
+            echo "::error::Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in GitHub Actions repository secrets."
+            exit 1
+          fi
+          if [[ "$SEND_TEST" == "true" ]]; then
+            python - <<'PY'
+          import os
+          from job_alerts.worker import send_message
+
+          try:
+              send_message(
+                  os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"],
+                  "GitHub Actions job alerts are connected.",
+              )
+          except (OSError, ValueError, KeyError):
+              raise SystemExit("Telegram test failed. Check the bot token and private chat ID.") from None
+          PY
+          fi
+
+      - name: Check career boards and deliver alerts
+        id: poll
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          mkdir -p "$(dirname "$ALERT_DB")"
+          if [[ ! -f "$ALERT_DB" ]]; then
+            echo "::notice::No saved job history found. This run will establish a baseline."
+          fi
+          python -u -m job_alerts.worker once --db "$ALERT_DB"
+
+      - name: Save job history
+        if: ${{ !cancelled() && (steps.poll.outcome == 'success' || steps.poll.outcome == 'failure') }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.ALERT_DB }}
+          key: ${{ steps.state.outputs.cache-primary-key }}
