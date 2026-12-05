@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from email.utils import parsedate_to_datetime
 from getpass import getpass
 import html
 import json
@@ -140,6 +141,9 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS boards (
             board TEXT PRIMARY KEY, synced_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS board_backoff (
+            board TEXT PRIMARY KEY, retry_at INTEGER NOT NULL, failures INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS jobs (
             board TEXT NOT NULL, posting_id TEXT NOT NULL, record TEXT NOT NULL,
             first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, active INTEGER NOT NULL,
@@ -259,11 +263,34 @@ def deliver(db, token, chat_id):
             db.execute("UPDATE alerts SET sent_at = CURRENT_TIMESTAMP WHERE id = ?", (alert_id,))
 
 
+def rate_limit_retry_at(error, now, failures):
+    """Back off for an hour initially, up to a day, or longer if requested."""
+    retry_at = now + min(3600 * 2 ** min(failures - 1, 5), 86400)
+    retry_after = error.headers.get("Retry-After") if error.headers else None
+    if retry_after:
+        try:
+            server_retry = now + int(retry_after)
+        except ValueError:
+            try:
+                server_retry = int(parsedate_to_datetime(retry_after).timestamp())
+            except (TypeError, ValueError, OverflowError):
+                server_retry = now
+        retry_at = max(retry_at, server_retry)
+    return retry_at
+
+
 def poll(db, boards, max_years):
-    success = True
+    synced = 0
     for board, source in boards.items():
         greenhouse = isinstance(source, str)
         company = source if greenhouse else source["company"]
+        backoff = db.execute(
+            "SELECT retry_at, failures FROM board_backoff WHERE board = ?", (board,)
+        ).fetchone()
+        if backoff and backoff[0] > time.time():
+            logging.warning("%s sync deferred after HTTP 429 until %s UTC",
+                            company, time.strftime("%Y-%m-%d %H:%M", time.gmtime(backoff[0])))
+            continue
         try:
             if greenhouse:
                 jobs = fetch(board, max_years)
@@ -274,22 +301,38 @@ def poll(db, boards, max_years):
                     for row in adapter(source, relevant_title)
                 }
             new, queued = sync(db, board, company, jobs, complete=greenhouse)
+            if backoff:
+                with db:
+                    db.execute("DELETE FROM board_backoff WHERE board = ?", (board,))
+            synced += 1
             matches = sum(job.status == "match" for job in jobs.values())
             review = sum(job.status == "review" for job in jobs.values())
             logging.info(
                 "%s: %d listings checked, %d first seen, %d eligible, %d to review, %d alerts queued",
                 company, len(jobs), new, matches, review, queued,
             )
+        except HTTPError as error:
+            if error.code != 429:
+                logging.error("%s sync failed: %s", company, error)
+                continue
+            failures = backoff[1] + 1 if backoff else 1
+            retry_at = rate_limit_retry_at(error, int(time.time()), failures)
+            with db:
+                db.execute("INSERT OR REPLACE INTO board_backoff VALUES (?, ?, ?)",
+                           (board, retry_at, failures))
+            logging.warning("%s returned HTTP 429; next attempt after %s UTC",
+                            company, time.strftime("%Y-%m-%d %H:%M", time.gmtime(retry_at)))
         except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error) as error:
             logging.error("%s sync failed: %s", company, error)
-            success = False
     try:
         deliver(db, os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"))
     except (OSError, ValueError, sqlite3.Error) as error:
         # Telegram URLs contain the bot token. Log only the error type.
         logging.error("Telegram delivery failed (%s); alert remains queued", type(error).__name__)
-        success = False
-    return success
+        return False
+    if not synced:
+        logging.error("No career boards synced successfully")
+    return synced > 0
 
 
 def relevant_title(title):
