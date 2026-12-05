@@ -1,4 +1,4 @@
-"""Poll public Greenhouse boards for early-career remote roles open to India."""
+"""Poll public career sites for fresher roles that can be worked from India."""
 
 import argparse
 from contextlib import closing, contextmanager
@@ -17,11 +17,29 @@ from urllib.parse import urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .career_sources import PROVIDERS, validate_source
+else:
+    from career_sources import PROVIDERS, validate_source
 
-TITLE = r"\b(?:software (?:engineer|developer)|(?:backend|back.end|frontend|front.end|full.stack) (?:engineer|developer))\b"
-JUNIOR = r"\b(?:junior|associate|entry.level|graduate|new grad|engineer i|developer i)\b"
+
+TITLE = (
+    r"\b(?:(?:software|back[ -]?end|front[ -]?end|full[ -]?stack) (?:engineer|developer)"
+    r"|(?:data(?: science)?|machine[ -]learning|deep[ -]learning|artificial intelligence|AI|ML|MLOps|NLP"
+    r"|computer vision|applied AI|generative AI) (?:engineer|developer|scientist)"
+    r"|applied scientist)\b"
+)
+JUNIOR = r"\b(?:junior|associate|entry.level|freshers?|graduate|new grad|(?:engineer|developer|scientist) i|trainee)\b"
+FRESHER = re.compile(
+    r"\b(?:no (?:prior |professional |work )?experience (?:is )?required"
+    r"|(?:open to|welcome|welcomes|suitable for) (?:freshers|(?:recent |new )?graduates)"
+    r"|(?:freshers|recent graduates) (?:are welcome|may apply|can apply))\b", re.I
+)
 SENIOR = r"\b(?:senior|sr\.?|staff|principal|lead|manager|architect|ii|iii|iv)\b"
-YEARS = re.compile(r"\b(\d+)\s*(?:[-–]\s*\d+)?\s*\+?\s*years?\b[^.!?;\n]{0,65}\b(?:experience|development|engineering|programming)\b", re.I)
+YEARS = re.compile(
+    r"\b(\d+)\s*(?:(?:[-–]|\bto\b)\s*\d+)?\s*\+?\s*years?\b"
+    r"[^.!?;\n]{0,65}\b(?:experience|development|engineering|programming)\b", re.I
+)
 EXCLUDED = re.compile(
     r"\b(?:excluding|except|outside of|cannot hire in|not (?:open|available) (?:in|to))\s+India\b"
     r"|\b(?:must (?:be based|reside|live|be located) in|remote\s*[-:(]?\s*)\s*(?:the )?"
@@ -29,6 +47,14 @@ EXCLUDED = re.compile(
     r"|\b(?:US|USA|UK|Canada|Europe|EMEA|LATAM|EU|United States|United Kingdom)\s+only\b",
     re.I,
 )
+INDIAN_LOCATION = re.compile(
+    r"\b(?:India|Bengaluru|Bangalore|Hyderabad|Chennai|Mumbai|Pune|New Delhi|Delhi|"
+    r"Noida|Gurugram|Gurgaon|Kolkata|Ahmedabad|Kochi|Coimbatore|Chandigarh|"
+    r"Thiruvananthapuram|Trivandrum|Indore|Bhubaneswar|Jaipur|Mysuru|Mysore)\b",
+    re.I,
+)
+REMOTE = re.compile(r"\b(?:remote(?:ly)?|work from (?:home|anywhere)|WFH|home.based)\b", re.I)
+OFFICE = re.compile(r"\b(?:hybrid|on[ -]?site|in[ -]office|work from office|WFO)\b", re.I)
 INDIA = re.compile(
     r"\bremote\s*(?:[-:,(]\s*)?India\b|\bIndia\s*[-:,(]?\s*remote\b"
     r"|\b(?:based|located|residing|work|hire|hiring)\s+(?:remotely\s+)?(?:in|from)\s+India\b"
@@ -66,24 +92,26 @@ def classify(raw, max_years):
     experience = list(YEARS.finditer("\n".join(lines[1:])))
     requirement = max(experience, key=lambda match: int(match[1]), default=None)
     junior = (
-        re.search(TITLE, title, re.I)
-        and not re.search(SENIOR, title, re.I)
-        and (re.search(JUNIOR, title, re.I) or requirement)
+        relevant_title(title)
+        and (re.search(JUNIOR, title, re.I) or requirement or any(FRESHER.search(line) for line in lines))
         and (requirement is None or int(requirement[1]) <= max_years)
     )
-    remote = any(re.search(r"\b(?:remote|work from anywhere)\b", line, re.I) for line in lines)
-    office = re.search(r"\b(?:hybrid|on.site)\b", location, re.I)
+    remote = any(REMOTE.search(line) for line in lines)
+    office = OFFICE.search(location)
+    local = bool(INDIAN_LOCATION.search(location))
     excluded = next((line for line in lines if EXCLUDED.search(line)), "")
     india = next((line for line in lines if INDIA.search(line)), "")
     worldwide = next((line for line in lines if WORLDWIDE.search(line)), "")
-    if not junior or not remote or office:
+    if not junior:
         status, evidence = "skip", ""
     elif excluded:
-        status, evidence = ("review" if india else "skip"), excluded
+        status, evidence = ("review" if india or local else "skip"), excluded
+    elif office or not remote:
+        status, evidence = ("match", location) if local else ("skip", location)
     elif COUNTRY_SCOPED_REMOTE.fullmatch(location) and not (india or worldwide):
         status, evidence = "skip", location
-    elif india or worldwide:
-        status, evidence = "match", india or worldwide
+    elif local or india or worldwide:
+        status, evidence = "match", location if local else india or worldwide
     else:
         status, evidence = "review", "Hiring eligibility for India is unclear."
     return Job(title, location, raw["absolute_url"], status, evidence,
@@ -146,7 +174,7 @@ def alert_message(company, job, previous):
     return "\n".join(parts)
 
 
-def sync(db, board, company, jobs):
+def sync(db, board, company, jobs, *, complete=True):
     new = queued = 0
     with transaction(db):
         baseline = db.execute("SELECT 1 FROM boards WHERE board = ?", (board,)).fetchone() is None
@@ -156,7 +184,8 @@ def sync(db, board, company, jobs):
                 "SELECT posting_id, record, active FROM jobs WHERE board = ?", (board,)
             )
         }
-        for posting_id in existing.keys() - jobs.keys():
+        removed = existing.keys() - jobs.keys() if complete else ()
+        for posting_id in removed:
             db.execute("UPDATE jobs SET active = 0 WHERE board = ? AND posting_id = ?", (board, posting_id))
             db.execute("DELETE FROM alerts WHERE board = ? AND posting_id = ? AND sent_at IS NULL",
                        (board, posting_id))
@@ -232,12 +261,26 @@ def deliver(db, token, chat_id):
 
 def poll(db, boards, max_years):
     success = True
-    for board, company in boards.items():
+    for board, source in boards.items():
+        greenhouse = isinstance(source, str)
+        company = source if greenhouse else source["company"]
         try:
-            jobs = fetch(board, max_years)
-            new, queued = sync(db, board, company, jobs)
-            logging.info("%s: %d listings, %d new, %d alerts queued", company, len(jobs), new, queued)
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+            if greenhouse:
+                jobs = fetch(board, max_years)
+            else:
+                adapter = PROVIDERS[source["provider"]]
+                jobs = {
+                    row["id"]: classify(row, max_years)
+                    for row in adapter(source, relevant_title)
+                }
+            new, queued = sync(db, board, company, jobs, complete=greenhouse)
+            matches = sum(job.status == "match" for job in jobs.values())
+            review = sum(job.status == "review" for job in jobs.values())
+            logging.info(
+                "%s: %d listings checked, %d first seen, %d eligible, %d to review, %d alerts queued",
+                company, len(jobs), new, matches, review, queued,
+            )
+        except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error) as error:
             logging.error("%s sync failed: %s", company, error)
             success = False
     try:
@@ -247,6 +290,10 @@ def poll(db, boards, max_years):
         logging.error("Telegram delivery failed (%s); alert remains queued", type(error).__name__)
         success = False
     return success
+
+
+def relevant_title(title):
+    return bool(re.search(TITLE, title, re.I) and not re.search(SENIOR, title, re.I))
 
 
 def report(db):
@@ -266,7 +313,8 @@ def main():
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("boards.json"))
     parser.add_argument("--db", type=Path, default=Path(__file__).with_name("jobs.sqlite3"))
     parser.add_argument("--interval", type=int, default=1800, help="Seconds between completed polls")
-    parser.add_argument("--max-years", type=int, default=2)
+    parser.add_argument("--max-years", type=int, default=0,
+                        help="Highest required minimum years of experience (default: 0, freshers)")
     parser.add_argument("--link-telegram", action="store_true", help="Connect and test Telegram before polling")
     args = parser.parse_args()
     if args.interval <= 0 or args.max_years < 0:
@@ -280,10 +328,11 @@ def main():
             return 0
         boards = json.loads(args.config.read_text(encoding="utf-8"))
         if not isinstance(boards, dict) or not boards or any(
-            not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or not isinstance(name, str) or not name.strip()
-            for key, name in boards.items()
+            not re.fullmatch(r"[a-zA-Z0-9_-]+", key)
+            or not (bool(source.strip()) if isinstance(source, str) else validate_source(source))
+            for key, source in boards.items()
         ):
-            parser.error("config must map Greenhouse board tokens to company names")
+            parser.error("config must contain valid Greenhouse board tokens or career source settings")
         if args.link_telegram:
             try:
                 token, chat_id = setup_telegram()
