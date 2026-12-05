@@ -3,15 +3,18 @@
 import argparse
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from getpass import getpass
 import html
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import time
 from urllib.parse import urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -180,6 +183,40 @@ def sync(db, board, company, jobs):
     return new, queued
 
 
+def telegram_request(token, method, fields=None):
+    data = urlencode(fields).encode() if fields is not None else None
+    payload = request_json(f"https://api.telegram.org/bot{token}/{method}", data)
+    if payload.get("ok") is not True:
+        raise ValueError("Telegram rejected the request")
+    return payload["result"]
+
+
+def send_message(token, chat_id, message):
+    telegram_request(token, "sendMessage", {
+        "chat_id": chat_id, "text": message, "disable_web_page_preview": "true",
+    })
+
+
+def setup_telegram():
+    token = getpass("Telegram bot token from BotFather: ").strip()
+    if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token):
+        raise ValueError("Copy the complete bot token from BotFather.")
+
+    bot = telegram_request(token, "getMe")
+    code = f"link-{secrets.token_hex(4)}"
+    print(f"Open https://t.me/{bot['username']}, tap Start, and send this message: {code}")
+    input("Press Enter here after sending the message. ")
+    updates = telegram_request(token, "getUpdates", {"allowed_updates": '["message"]'})
+    for update in reversed(updates):
+        message = update.get("message", {})
+        chat = message.get("chat", {})
+        if message.get("text") == code and chat.get("type") == "private":
+            chat_id = str(chat["id"])
+            send_message(token, chat_id, "Remote Job Alerts is connected.")
+            return token, chat_id
+    raise ValueError("Link message not found. Run setup again and send the new code to the bot shown.")
+
+
 def deliver(db, token, chat_id):
     if not token or not chat_id:
         return
@@ -189,10 +226,7 @@ def deliver(db, token, chat_id):
             if row is None:
                 return
             alert_id, message = row
-            data = urlencode({"chat_id": chat_id, "text": message, "disable_web_page_preview": "true"}).encode()
-            payload = request_json(f"https://api.telegram.org/bot{token}/sendMessage", data)
-            if payload.get("ok") is not True:
-                raise ValueError("Telegram rejected the message")
+            send_message(token, chat_id, message)
             db.execute("UPDATE alerts SET sent_at = CURRENT_TIMESTAMP WHERE id = ?", (alert_id,))
 
 
@@ -233,9 +267,12 @@ def main():
     parser.add_argument("--db", type=Path, default=Path(__file__).with_name("jobs.sqlite3"))
     parser.add_argument("--interval", type=int, default=1800, help="Seconds between completed polls")
     parser.add_argument("--max-years", type=int, default=2)
+    parser.add_argument("--link-telegram", action="store_true", help="Connect and test Telegram before polling")
     args = parser.parse_args()
     if args.interval <= 0 or args.max_years < 0:
         parser.error("interval must be positive and max-years must be nonnegative")
+    if args.link_telegram and args.command == "report":
+        parser.error("--link-telegram requires once or watch")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with closing(connect(args.db)) as db:
         if args.command == "report":
@@ -247,7 +284,25 @@ def main():
             for key, name in boards.items()
         ):
             parser.error("config must map Greenhouse board tokens to company names")
-        if not (os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID")):
+        if args.link_telegram:
+            try:
+                token, chat_id = setup_telegram()
+            except HTTPError as error:
+                hints = {
+                    401: "Check your token with BotFather.",
+                    404: "Check your token with BotFather.",
+                    409: "Use a bot without an active webhook or another process reading its messages.",
+                    429: "Wait a moment and try again.",
+                }
+                parser.exit(1, f"Telegram returned HTTP {error.code}. {hints.get(error.code, 'Try again.') }\n")
+            except (OSError, EOFError, KeyError):
+                parser.exit(1, "Telegram setup could not complete. Check your connection and try again.\n")
+            except ValueError as error:
+                parser.exit(1, f"Telegram setup: {error}\n")
+            os.environ["TELEGRAM_BOT_TOKEN"] = token
+            os.environ["TELEGRAM_CHAT_ID"] = chat_id
+            print("Test message sent. Starting the job-alert worker.")
+        elif not (os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID")):
             logging.info("Telegram credentials are missing; alerts will remain queued")
         try:
             while True:
