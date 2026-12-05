@@ -1,0 +1,17 @@
+services:
+  - type: worker
+    name: india-job-alerts
+    runtime: python
+    region: singapore
+    plan: 0.5c-512mb
+    buildCommand: python -m unittest job_alerts.test_worker
+    startCommand: python -u -m job_alerts.worker watch --db /var/data/jobs.sqlite3
+    disk:
+      name: job-alert-state
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
