@@ -1,5 +1,31 @@
 {
   "gitlab": "GitLab",
   "cloudflare": "Cloudflare",
-  "twilio": "Twilio"
+  "twilio": "Twilio",
+  "american-express": {
+    "company": "American Express",
+    "provider": "oracle",
+    "url": "https://egug.fa.us2.oraclecloud.com",
+    "career_url": "https://careers.americanexpress.com/en/sites/CX_1",
+    "site": "CX_1",
+    "pages": 4
+  },
+  "apple": {
+    "company": "Apple",
+    "provider": "apple",
+    "url": "https://jobs.apple.com/en-us",
+    "pages": 5
+  },
+  "cisco": {
+    "company": "Cisco",
+    "provider": "phenom",
+    "url": "https://careers.cisco.com/global/en",
+    "pages": 8
+  },
+  "micron": {
+    "company": "Micron",
+    "provider": "workday",
+    "url": "https://micron.wd1.myworkdayjobs.com/wday/cxs/micron/External",
+    "pages": 5
+  }
 }
