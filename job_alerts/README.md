@@ -45,7 +45,9 @@ The interactive setup sends a test message immediately. The automated tests exer
 
 **Free GitHub Actions option.** Open the repository's **Settings > Secrets and variables > Actions** and create repository secrets named `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Then open **Actions > Job alerts > Run workflow** on `main` and check **Send a Telegram test message before polling**. Use the chat ID instructions below if needed. After you receive the test message and see successful syncs in the run log, stop the local worker.
 
-Runs are scheduled at minutes 13 and 43 of each hour and can start late if GitHub is busy. The workflow saves SQLite in GitHub's Actions cache between runs, including after a partial source failure. If the cache is evicted, the next run builds a fresh baseline. GitHub may disable scheduled workflows in a public repository after 60 days without repository activity. If a run reports a source failure, check its logs for the other sources and the Telegram test result.
+Runs are scheduled at minutes 13 and 43 of each hour and can start late if GitHub is busy. The workflow saves SQLite in GitHub's Actions cache between runs. If the cache is evicted, the next run builds a fresh baseline. GitHub may disable scheduled workflows in a public repository after 60 days without repository activity.
+
+A source returning HTTP 429 enters a cooldown. The worker waits at least one hour, honors longer `Retry-After` values, and increases the delay on repeated rate limits. Other sources continue syncing and sending alerts. The run fails if every source misses its sync or Telegram delivery fails. Check the log for each source's status.
 
 **Paid Render option.**
 
